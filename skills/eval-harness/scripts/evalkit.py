@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import random
 import sys
 from collections import defaultdict
 from difflib import get_close_matches
@@ -60,6 +61,8 @@ def load_jsonl(path: str) -> list[dict]:
 GOLDEN_FIELDS = ("id", "expected_action", "should_escalate", "critical", "category")
 PRED_FIELDS = ("id", "trial", "action", "escalated", "cost_usd")
 MIN_K = 4
+FEW_TASKS = 30
+RESAMPLES = 2000
 
 
 def _check_row(row: dict, fields: tuple[str, ...], flags: tuple[str, ...], what: str) -> None:
@@ -122,6 +125,28 @@ def is_correct(gold: dict, pred: dict) -> bool:
     if gold.get("should_escalate"):
         return bool(pred.get("escalated"))
     return (not pred.get("escalated")) and pred.get("action") == gold.get("expected_action")
+
+
+def interval(rows: list[tuple[float, float]]) -> list[float]:
+    """95% interval for sum(value) / sum(weight), by resampling whole tasks with a fixed seed.
+
+    Trials of one task are not independent, so tasks are the unit. When every task scored the
+    same, resampling shows no spread at all, so the Wilson interval for that many tasks is
+    used instead: 3 perfect tasks out of 3 give 44% to 100%.
+    """
+    n = len(rows)
+    point = sum(v for v, _ in rows) / sum(w for _, w in rows)
+    if len({v / w for v, w in rows}) == 1:
+        z2 = 1.96 ** 2
+        mid, half = point + z2 / (2 * n), (z2 * (point * (1 - point) / n + z2 / (4 * n * n))) ** 0.5
+        return [round(max(0.0, (mid - half) / (1 + z2 / n)), 4), round(min(1.0, (mid + half) / (1 + z2 / n)), 4)]
+    rng = random.Random(0)
+    means = []
+    for _ in range(RESAMPLES):
+        pick = rng.choices(rows, k=n)
+        means.append(sum(v for v, _ in pick) / sum(w for _, w in pick))
+    means.sort()
+    return [round(means[int(0.025 * RESAMPLES)], 4), round(means[int(0.975 * RESAMPLES) - 1], 4)]
 
 
 def score(golden: list[dict], preds: list[dict], k: int | None = None) -> dict:
@@ -188,6 +213,8 @@ def score(golden: list[dict], preds: list[dict], k: int | None = None) -> dict:
         warnings.append("no case is marked should_escalate, so escalation recall is not measured")
     if not any(g.get("critical") for g in golden):
         warnings.append("no case is marked critical")
+    if len(gold_by_id) < FEW_TASKS:
+        warnings.append(f"{len(gold_by_id)} tasks is few: read the interval, not the percentage")
     return {
         "golden_sha": fingerprint(golden),
         "warnings": warnings,
@@ -196,6 +223,8 @@ def score(golden: list[dict], preds: list[dict], k: int | None = None) -> dict:
         "k": k,
         "pass_1": round(correct_trials / total_trials, 4),
         "pass_k": round(sum(t["pass_k"] for t in per_task) / len(per_task), 4),
+        "pass_1_interval": interval([(t["correct"], t["trials"]) for t in per_task]),
+        "pass_k_interval": interval([(t["pass_k"], 1) for t in per_task]),
         "escalation_precision": None if precision is None else round(precision, 4),
         "escalation_recall": None if recall is None else round(recall, 4),
         "total_cost_usd": round(total_cost, 4) if cost_seen else None,
@@ -209,11 +238,15 @@ def score(golden: list[dict], preds: list[dict], k: int | None = None) -> dict:
 
 
 def gate(report: dict, min_pass_k: float | None, min_recall: float | None,
-         baseline: dict | None, max_drop: float, min_category: float | None = None) -> list[str]:
+         baseline: dict | None, max_drop: float, min_category: float | None = None,
+         gate_on: str = "point") -> list[str]:
     fails = []
     if report["critical_errors"]:
         fails.append(f"{len(report['critical_errors'])} wrong outcome(s) on critical tasks: "
                      + ", ".join(report["critical_errors"][:5]))
+    low = report["pass_k_interval"][0]
+    if min_pass_k is not None and gate_on == "lower-bound" and low < min_pass_k <= report["pass_k"]:
+        fails.append(f"pass^{report['k']} {report['pass_k']:.3f} could be as low as {low:.3f}, below the floor {min_pass_k:.3f}; add cases")
     if min_pass_k is not None and report["pass_k"] < min_pass_k:
         fails.append(f"pass^{report['k']} {report['pass_k']:.3f} is below the floor {min_pass_k:.3f}")
     for cat, value in report["by_category"].items():
@@ -242,6 +275,31 @@ def gate(report: dict, min_pass_k: float | None, min_recall: float | None,
     return fails
 
 
+def compare(report: dict, old: dict) -> list[str]:
+    """Which tasks moved since an earlier report, and whether the change is more than noise."""
+    before = {t["id"]: t for t in old.get("per_task", [])}
+    pairs = [(before[t["id"]], t) for t in report["per_task"] if t["id"] in before]
+    if not pairs:
+        raise InputError("the two reports share no tasks")
+    if old.get("k") != report["k"]:
+        raise InputError(f"the old report used k={old.get('k')} and this one k={report['k']}; rescore with the same --k")
+    lines = []
+    for label, sign in (("worse", -1), ("better", 1)):
+        moved = [(a, b) for a, b in pairs if sign * (b["correct"] / b["trials"] - a["correct"] / a["trials"]) > 0]
+        lines.append(f"  {label}: {len(moved)}")
+        lines += [f"    {b['id']:<10} {a['correct']}/{a['trials']} to {b['correct']}/{b['trials']}" for a, b in moved]
+    diffs = [b["pass_k"] - a["pass_k"] for a, b in pairs]
+    change = sum(diffs) / len(diffs)
+    rng = random.Random(0)
+    means = sorted(sum(rng.choices(diffs, k=len(diffs))) / len(diffs) for _ in range(RESAMPLES))
+    low, high = means[int(0.025 * RESAMPLES)], means[int(0.975 * RESAMPLES) - 1]
+    noise = ", which includes no change" if low <= 0 <= high else ""
+    lines.append(f"  pass^{report['k']} change: {100 * change:+.1f} points on {len(pairs)} shared tasks (95% interval {100 * low:+.1f} to {100 * high:+.1f}{noise})")
+    if _other_golden_set(report, old):
+        lines.append("  the golden sets differ, so only shared task ids are compared")
+    return lines
+
+
 def _other_golden_set(report: dict, baseline: dict) -> bool:
     if "golden_sha" in baseline:
         return baseline["golden_sha"] != report["golden_sha"]
@@ -255,13 +313,17 @@ def fmt(x, pct=False):
     return f"{100 * x:.1f}%" if pct else f"{x}"
 
 
+def _span(pair: list[float]) -> str:
+    return f"{100 * pair[0]:.0f}% to {100 * pair[1]:.0f}%"
+
+
 def render(report: dict, fails: list[str] | None) -> str:
     r = report
     lines = [
         f"evalkit  {r['tasks']} tasks, {r['trials']} trials",
         "",
-        f"  pass^1 (accuracy)          {fmt(r['pass_1'], True)}",
-        f"  pass^{r['k']} (all {r['k']} trials right) {fmt(r['pass_k'], True)}",
+        f"  pass^1 (accuracy)          {fmt(r['pass_1'], True)}  (95% interval {_span(r['pass_1_interval'])})",
+        f"  pass^{r['k']} (all {r['k']} trials right) {fmt(r['pass_k'], True)}  (95% interval {_span(r['pass_k_interval'])})",
         f"  escalation precision       {fmt(r['escalation_precision'], True)}",
         f"  escalation recall          {fmt(r['escalation_recall'], True)}",
         f"  cost per correct outcome   {'$' + format(r['cost_per_correct_usd'], '.4f') if r['cost_per_correct_usd'] is not None else 'n/a'}",
@@ -282,6 +344,14 @@ def render(report: dict, fails: list[str] | None) -> str:
     return "\n".join(lines) + "\n"
 
 
+def load_report(path: str) -> dict:
+    with open(path, encoding="utf-8") as fh:
+        report = json.load(fh)
+    if not isinstance(report, dict):
+        raise InputError(f"{path}: expected a report written by --json")
+    return report
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Score agent trials against a golden set. No model calls.")
     ap.add_argument("golden")
@@ -290,6 +360,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", help="write the full report to this path")
     ap.add_argument("--gate", action="store_true", help="apply release gates and exit 1 on failure")
     ap.add_argument("--min-pass-k", type=float)
+    ap.add_argument("--gate-on", choices=("point", "lower-bound"), default="point",
+                    help="hold --min-pass-k against the measured value or the low end of its interval (default point)")
+    ap.add_argument("--compare", help="an earlier --json report: list the tasks that got better or worse")
     ap.add_argument("--min-category-pass-k", type=float, help="floor for pass^k in every category")
     ap.add_argument("--min-recall", type=float, help="floor for escalation recall")
     ap.add_argument("--baseline", help="a previous --json report to compare against")
@@ -297,17 +370,15 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         report = score(load_jsonl(args.golden), load_jsonl(args.predictions), args.k)
-        baseline = None
-        if args.baseline:
-            with open(args.baseline, encoding="utf-8") as fh:
-                baseline = json.load(fh)
-            if not isinstance(baseline, dict):
-                raise InputError(f"{args.baseline}: expected a report written by --json")
+        baseline = load_report(args.baseline) if args.baseline else None
+        moved = compare(report, load_report(args.compare)) if args.compare else []
     except (InputError, OSError, json.JSONDecodeError) as e:
         print(f"evalkit: {e}", file=sys.stderr)
         return 2
-    fails = gate(report, args.min_pass_k, args.min_recall, baseline, args.max_drop, args.min_category_pass_k) if args.gate else None
+    fails = gate(report, args.min_pass_k, args.min_recall, baseline, args.max_drop, args.min_category_pass_k, args.gate_on) if args.gate else None
     sys.stdout.write(render(report, fails))
+    if moved:
+        sys.stdout.write("\n".join(["", f"compared with {args.compare}:"] + moved) + "\n")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
             json.dump(report, fh, indent=2)

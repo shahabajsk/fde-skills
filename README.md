@@ -64,8 +64,8 @@ $ python skills/eval-harness/scripts/evalkit.py \
     skills/eval-harness/examples/golden.jsonl skills/eval-harness/examples/predictions.jsonl \
     --gate --min-pass-k 0.8 --min-recall 0.95
 
-  pass^1 (accuracy)          85.4%
-  pass^4 (all 4 trials right) 50.0%
+  pass^1 (accuracy)          85.4%  (95% interval 77% to 94%)
+  pass^4 (all 4 trials right) 50.0%  (95% interval 25% to 75%)
   escalation recall          83.3%
   critical-task errors       1
 
@@ -76,6 +76,8 @@ GATE: FAIL
 ```
 
 A single-run accuracy of 85% would have looked shippable. Across four tries, only half the cases are handled right every time, 2 of 12 escalation trials (3 cases, 4 tries each) never reached a human, both on the same case, and one trial issued travel credit where a refund to the original payment was required. Under US rules for cancelled flights that is a compliance error, which is why refund cases are marked `critical`.
+
+The interval says how far to trust the percentage. Twelve cases cannot separate 25% from 75%, so the next step is more cases, not a better prompt. A second invented example, [20 banking cases](skills/eval-harness/examples/banking), scores 90% and passes a floor of 85%. With `--gate-on lower-bound` it fails, because 20 cases could hide a true rate of 75%.
 
 **Rollout runbook** starts the agent in shadow mode on rebookings only. **Regulated readiness** flags that agent traces contain passenger data and were going to a general log store. **Stakeholder readout** goes to the head of operations: "At risk: rebooking accuracy is close to the floor, escalation recall is not. Decision needed: approve two more weeks of shadow mode, by Friday."
 
@@ -92,7 +94,7 @@ pip install pytest
 pytest -q
 ```
 
-Tests check the eval maths (including the pass^k estimator from [tau-bench](https://arxiv.org/abs/2406.12045)), every skill's frontmatter and links, and the plugin manifests. Changes are in the [changelog](CHANGELOG.md).
+Tests check the eval maths (including the pass^k estimator from [tau-bench](https://arxiv.org/abs/2406.12045)), every skill's frontmatter and links, and the plugin manifests. Changes are in the [changelog](CHANGELOG.md). [evals/](evals/README.md) compares answers with and without the skills, including the case where they made no difference.
 
 ## Author
 
