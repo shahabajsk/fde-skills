@@ -38,6 +38,8 @@ Run each case at least 4 times with the production settings (same model, tempera
 {"id": "D04", "trial": 3, "action": "issue_travel_credit", "escalated": false, "cost_usd": 0.0105}
 ```
 
+Number the trials: evalkit refuses a repeated one, and it refuses misspelled fields or `"false"` in quotes, since each of those can make a failing agent look like a passing one.
+
 `cost_usd` comes from the provider's usage report or your own token count. If you use local or open models, record compute time instead and convert with your own rate.
 
 ## Step 3. Score
@@ -63,10 +65,12 @@ The floors in the table are starting points to argue about with the decision own
 
 ```
 python scripts/evalkit.py golden.jsonl predictions.jsonl --gate \
-  --min-pass-k 0.85 --min-recall 0.95 --baseline last_release.json --max-drop 0.02
+  --min-pass-k 0.85 --min-category-pass-k 0.7 --min-recall 0.95 --baseline last_release.json --max-drop 0.02
 ```
 
-The gate fails on any critical-task error, on a floor breach, or on a drop of more than `--max-drop` against the last release. Wire it into CI so a prompt change cannot ship on a demo. Store each release's `report.json` as the next baseline.
+The gate fails on any critical-task error, on a floor breach, on a category that was wrong on every try, or on a drop of more than `--max-drop` against the last release. It also fails when it cannot judge: a recall floor with no escalation cases, or a baseline scored on a different golden set. If you change the golden set, rescore the last release on it first.
+
+Set the category floor lower than the overall one. A category with five cases moves 20 points when one case changes. Wire it into CI so a prompt change cannot ship on a demo. Store each release's `report.json` as the next baseline.
 
 ## Step 5. Read the failures, not the averages
 

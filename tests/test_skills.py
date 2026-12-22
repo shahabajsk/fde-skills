@@ -43,7 +43,7 @@ def test_skill_links_resolve(path):
 
 
 def test_no_dashes_in_prose():
-    for f in [*SKILLS, ROOT / "README.md", ROOT / "AGENTS.md", *ROOT.glob("skills/*/templates/*.md")]:
+    for f in [*SKILLS, ROOT / "README.md", ROOT / "AGENTS.md", ROOT / "CHANGELOG.md", *ROOT.glob("skills/*/templates/*.md")]:
         assert not BANNED.search(f.read_text(encoding="utf-8")), f"em/en dash in {f.relative_to(ROOT)}"
 
 
@@ -52,3 +52,8 @@ def test_plugin_manifests_agree():
     market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
     assert market["plugins"][0]["name"] == plugin["name"]
     assert market["owner"]["name"]
+
+
+def test_changelog_covers_the_plugin_version():
+    version = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())["version"]
+    assert f"## {version} (" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")

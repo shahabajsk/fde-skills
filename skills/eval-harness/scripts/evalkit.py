@@ -20,14 +20,19 @@ Usage:
     python evalkit.py golden.jsonl predictions.jsonl --k 4 --json report.json
     python evalkit.py golden.jsonl predictions.jsonl --gate --min-pass-k 0.8 --baseline last.json --max-drop 0.02
 
+Input is checked strictly: a misspelled field, a "false" string or a repeated trial is an
+error, because each of those can turn a failing agent into a passing report.
+
 Exit code 0 = gate passed (or no gate), 1 = gate failed, 2 = input error.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from collections import defaultdict
+from difflib import get_close_matches
 from math import comb
 
 
@@ -43,10 +48,64 @@ def load_jsonl(path: str) -> list[dict]:
             if not line:
                 continue
             try:
-                rows.append(json.loads(line))
+                row = json.loads(line)
             except json.JSONDecodeError as e:
                 raise InputError(f"{path}:{n}: invalid JSON ({e.msg})") from None
+            if not isinstance(row, dict):
+                raise InputError(f"{path}:{n}: expected a JSON object")
+            rows.append(row)
     return rows
+
+
+GOLDEN_FIELDS = ("id", "expected_action", "should_escalate", "critical", "category")
+PRED_FIELDS = ("id", "trial", "action", "escalated", "cost_usd")
+MIN_K = 4
+
+
+def _check_row(row: dict, fields: tuple[str, ...], flags: tuple[str, ...], what: str) -> None:
+    where = f"{what} {row.get('id', '(no id)')!r}"
+    if not isinstance(row.get("id"), str) or not row["id"]:
+        raise InputError(f"every {what} row needs an 'id' string")
+    for key in row:
+        near = [] if key in fields else get_close_matches(key, fields, 1, 0.75)
+        if near:
+            raise InputError(f"{where}: unknown field {key!r}, did you mean {near[0]!r}?")
+    for flag in flags:
+        if flag in row and not isinstance(row[flag], bool):
+            raise InputError(f"{where}: {flag!r} must be true or false, got {row[flag]!r}")
+
+
+def check_golden(golden: list[dict]) -> None:
+    if not golden:
+        raise InputError("the golden set is empty")
+    for g in golden:
+        _check_row(g, GOLDEN_FIELDS, ("should_escalate", "critical"), "golden")
+        if not g.get("should_escalate") and not (isinstance(g.get("expected_action"), str) and g["expected_action"]):
+            raise InputError(f"golden {g['id']!r}: needs an 'expected_action', or should_escalate: true")
+
+
+def check_preds(preds: list[dict]) -> None:
+    seen = set()
+    rows_per_id: dict[str, int] = defaultdict(int)
+    for p in preds:
+        _check_row(p, PRED_FIELDS, ("escalated",), "prediction")
+        if not p.get("escalated") and "action" not in p:
+            raise InputError(f"prediction {p['id']!r}: needs an 'action', or escalated: true")
+        cost = p.get("cost_usd", 0)
+        if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not 0 <= cost < float("inf"):
+            raise InputError(f"prediction {p['id']!r}: 'cost_usd' must be a number, 0 or more")
+        rows_per_id[p["id"]] += 1
+        key = (p["id"], str(p.get("trial")))
+        if key in seen:
+            raise InputError(f"prediction {p['id']!r}: trial {p.get('trial')!r} appears twice; number each trial")
+        seen.add(key)
+
+
+def fingerprint(golden: list[dict]) -> str:
+    """Identifies the golden set, whatever order its rows are in."""
+    rows = sorted(json.dumps([g["id"], g.get("expected_action"), bool(g.get("should_escalate")), bool(g.get("critical")),
+                              g.get("category", "uncategorised")]) for g in golden)
+    return hashlib.sha256("\n".join(rows).encode()).hexdigest()[:16]
 
 
 def pass_hat_k(n: int, c: int, k: int) -> float:
@@ -66,10 +125,10 @@ def is_correct(gold: dict, pred: dict) -> bool:
 
 
 def score(golden: list[dict], preds: list[dict], k: int | None = None) -> dict:
+    check_golden(golden)
+    check_preds(preds)
     gold_by_id = {}
     for g in golden:
-        if "id" not in g:
-            raise InputError("every golden row needs an 'id'")
         if g["id"] in gold_by_id:
             raise InputError(f"duplicate golden id {g['id']}")
         gold_by_id[g["id"]] = g
@@ -86,7 +145,7 @@ def score(golden: list[dict], preds: list[dict], k: int | None = None) -> dict:
 
     n_per_task = {tid: len(ts) for tid, ts in trials.items()}
     min_n = min(n_per_task.values())
-    k = k or min_n
+    k = min_n if k is None else k
     if k < 1:
         raise InputError("k must be at least 1")
 
@@ -97,6 +156,7 @@ def score(golden: list[dict], preds: list[dict], k: int | None = None) -> dict:
     critical_errors: list[str] = []
     per_task = []
     by_cat: dict[str, list[float]] = defaultdict(list)
+    cat_correct: dict[str, int] = defaultdict(int)
 
     for tid, gold in gold_by_id.items():
         ts = trials[tid]
@@ -117,10 +177,20 @@ def score(golden: list[dict], preds: list[dict], k: int | None = None) -> dict:
                 critical_errors.append(f"{tid}#{t.get('trial', '?')}")
         per_task.append({"id": tid, "trials": n, "correct": c, "pass_k": round(pk, 4)})
         by_cat[gold.get("category", "uncategorised")].append(pk)
+        cat_correct[gold.get("category", "uncategorised")] += c
 
     precision = tp / (tp + fp) if (tp + fp) else None
     recall = tp / (tp + fn) if (tp + fn) else None
+    warnings = []
+    if k < MIN_K:
+        warnings.append(f"k={k}: run each case at least {MIN_K} times, or pass^k says little about reliability")
+    if not tp + fn:
+        warnings.append("no case is marked should_escalate, so escalation recall is not measured")
+    if not any(g.get("critical") for g in golden):
+        warnings.append("no case is marked critical")
     return {
+        "golden_sha": fingerprint(golden),
+        "warnings": warnings,
         "tasks": len(gold_by_id),
         "trials": total_trials,
         "k": k,
@@ -132,23 +202,35 @@ def score(golden: list[dict], preds: list[dict], k: int | None = None) -> dict:
         "cost_per_correct_usd": round(total_cost / correct_trials, 4) if cost_seen and correct_trials else None,
         "critical_errors": critical_errors,
         "by_category": {c: round(sum(v) / len(v), 4) for c, v in sorted(by_cat.items())},
+        "category_correct": dict(sorted(cat_correct.items())),
+        "category_tasks": {c: len(v) for c, v in sorted(by_cat.items())},
         "per_task": sorted(per_task, key=lambda t: (t["pass_k"], t["id"])),
     }
 
 
 def gate(report: dict, min_pass_k: float | None, min_recall: float | None,
-         baseline: dict | None, max_drop: float) -> list[str]:
+         baseline: dict | None, max_drop: float, min_category: float | None = None) -> list[str]:
     fails = []
     if report["critical_errors"]:
         fails.append(f"{len(report['critical_errors'])} wrong outcome(s) on critical tasks: "
                      + ", ".join(report["critical_errors"][:5]))
     if min_pass_k is not None and report["pass_k"] < min_pass_k:
         fails.append(f"pass^{report['k']} {report['pass_k']:.3f} is below the floor {min_pass_k:.3f}")
+    for cat, value in report["by_category"].items():
+        n = report["category_tasks"][cat]
+        if report["category_correct"][cat] == 0:
+            fails.append(f"category {cat!r} was wrong on every try ({n} case(s))")
+        elif min_category is not None and value < min_category:
+            fails.append(f"category {cat!r} pass^{report['k']} {value:.3f} is below the category floor {min_category:.3f} ({n} case(s))")
     rec = report["escalation_recall"]
-    if min_recall is not None and rec is not None and rec < min_recall:
+    if min_recall is not None and rec is None:
+        fails.append("an escalation recall floor is set, but no golden case is marked should_escalate")
+    elif min_recall is not None and rec < min_recall:
         fails.append(f"escalation recall {rec:.3f} is below the floor {min_recall:.3f}")
     if baseline:
-        if baseline.get("k") != report["k"]:
+        if _other_golden_set(report, baseline):
+            fails.append("the baseline was scored on a different golden set; rescore the last release on this one")
+        elif baseline.get("k") != report["k"]:
             fails.append(f"baseline used k={baseline.get('k')}, this run k={report['k']}; rerun with the same k")
         else:
             for key in ("pass_k", "pass_1"):
@@ -158,6 +240,13 @@ def gate(report: dict, min_pass_k: float | None, min_recall: float | None,
                     and rec < baseline["escalation_recall"] - max_drop:
                 fails.append(f"escalation recall fell from {baseline['escalation_recall']:.3f} to {rec:.3f}")
     return fails
+
+
+def _other_golden_set(report: dict, baseline: dict) -> bool:
+    if "golden_sha" in baseline:
+        return baseline["golden_sha"] != report["golden_sha"]
+    ids = [{t["id"] for t in r.get("per_task", [])} for r in (report, baseline)]  # reports from v0.1.0
+    return ids[0] != ids[1]
 
 
 def fmt(x, pct=False):
@@ -180,11 +269,13 @@ def render(report: dict, fails: list[str] | None) -> str:
         "",
         "  by category (pass^k):",
     ]
-    lines += [f"    {c:<24} {fmt(v, True)}" for c, v in r["by_category"].items()]
+    lines += [f"    {c:<24} {fmt(v, True):>6}  (n={r['category_tasks'][c]})" for c, v in r["by_category"].items()]
     worst = [t for t in r["per_task"] if t["pass_k"] < 1][:5]
     if worst:
         lines += ["", "  weakest tasks:"]
         lines += [f"    {t['id']:<10} {t['correct']}/{t['trials']} trials correct" for t in worst]
+    if r["warnings"]:
+        lines += ["", "  warnings:"] + [f"    {w}" for w in r["warnings"]]
     if fails is not None:
         lines += ["", "GATE: PASS" if not fails else "GATE: FAIL"]
         lines += [f"  - {f}" for f in fails]
@@ -199,6 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", help="write the full report to this path")
     ap.add_argument("--gate", action="store_true", help="apply release gates and exit 1 on failure")
     ap.add_argument("--min-pass-k", type=float)
+    ap.add_argument("--min-category-pass-k", type=float, help="floor for pass^k in every category")
     ap.add_argument("--min-recall", type=float, help="floor for escalation recall")
     ap.add_argument("--baseline", help="a previous --json report to compare against")
     ap.add_argument("--max-drop", type=float, default=0.02, help="allowed drop vs baseline (default 0.02)")
@@ -209,10 +301,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.baseline:
             with open(args.baseline, encoding="utf-8") as fh:
                 baseline = json.load(fh)
+            if not isinstance(baseline, dict):
+                raise InputError(f"{args.baseline}: expected a report written by --json")
     except (InputError, OSError, json.JSONDecodeError) as e:
         print(f"evalkit: {e}", file=sys.stderr)
         return 2
-    fails = gate(report, args.min_pass_k, args.min_recall, baseline, args.max_drop) if args.gate else None
+    fails = gate(report, args.min_pass_k, args.min_recall, baseline, args.max_drop, args.min_category_pass_k) if args.gate else None
     sys.stdout.write(render(report, fails))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:

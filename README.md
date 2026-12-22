@@ -28,9 +28,9 @@ Works with Claude Code, Codex, Gemini CLI, OpenCode, Cursor and any agent that r
 | [eval-harness](skills/eval-harness/SKILL.md) | Before building, and before every change | A golden set from real cases, pass^k, escalation precision and recall, cost per correct outcome, a CI regression gate |
 | [rollout-runbook](skills/rollout-runbook/SKILL.md) | The eval passed and someone asks "when do we turn it on?" | Shadow, assisted, partial and full autonomy stages with entry and exit floors, kill switch, on-call, rollback, comms |
 | [agent-incident-review](skills/agent-incident-review/SKILL.md) | An agent did something it should not have | A blameless postmortem: five questions, root causes across model, context, tools and controls, owned fixes |
-| [regulated-readiness](skills/regulated-readiness/SKILL.md) | Risk, compliance or audit is about to review the agent | A checklist with evidence and owners: data residency, money movement, audit trail, model risk, RBI and DPDP (India), EU AI Act, with sourced references |
+| [regulated-readiness](skills/regulated-readiness/SKILL.md) | Risk, compliance or audit is about to review the agent | A checklist with evidence and owners: data residency, money movement, audit trail, model risk, RBI (including the December 2026 model risk guidance) and DPDP (India), EU AI Act, with sourced references |
 | [stakeholder-readout](skills/stakeholder-readout/SKILL.md) | A sponsor needs a status or a go/no-go | A one-page readout: verdict first, decisions made, open decisions with owners and dates, named risks |
-| [unattended-readiness](skills/unattended-readiness/SKILL.md) | An agent will run on a schedule or in CI | A static scan of every agent loop with [walkaway](https://github.com/shahabajsk/walkaway), fixed to L3, plus destructive-action guards from [paranoid-sre](https://github.com/shahabajsk/paranoid-sre) |
+| [unattended-readiness](skills/unattended-readiness/SKILL.md) | An agent will run on a schedule or in CI | A list of every agent loop, six controls checked and fixed for each, plus destructive-action guards from [paranoid-sre](https://github.com/shahabajsk/paranoid-sre) |
 
 ## Install
 
@@ -81,7 +81,7 @@ A single-run accuracy of 85% would have looked shippable. Across four tries, onl
 
 ## What these skills will not do
 
-- Replace legal or compliance advice. `regulated-readiness` lists its sources and the date each was checked.
+- Replace legal or compliance advice. `regulated-readiness` lists its sources and the date each was checked, and a monthly job flags any not rechecked for 90 days.
 - Invent numbers. Where a baseline is unknown, the skills write "unknown" and add the question to the open list.
 - Grade an agent with another model by default. `evalkit.py` scores exact outcomes against human labels.
 
@@ -92,13 +92,13 @@ pip install pytest
 pytest -q
 ```
 
-Tests check the eval maths (including the pass^k estimator from [tau-bench](https://arxiv.org/abs/2406.12045)), every skill's frontmatter and links, and the plugin manifests.
+Tests check the eval maths (including the pass^k estimator from [tau-bench](https://arxiv.org/abs/2406.12045)), every skill's frontmatter and links, and the plugin manifests. Changes are in the [changelog](CHANGELOG.md).
 
 ## Author
 
 Shahabaj Sheikh, AI Solutions Architect working forward-deployed on production agentic AI for enterprises in airlines and banking. [LinkedIn](https://www.linkedin.com/in/shahabaj)
 
-Also by the author: [walkaway](https://github.com/shahabajsk/walkaway) (can you leave your agent loop running unattended? public from 1 December 2026) and [paranoid-sre](https://github.com/shahabajsk/paranoid-sre).
+Also by the author: [paranoid-sre](https://github.com/shahabajsk/paranoid-sre), a guard for destructive commands from coding agents.
 
 Built with Claude as a pair programmer.
 
