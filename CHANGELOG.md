@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0 (2026-12-22)
+
+evalkit now says how sure it is.
+
+### Added
+
+- A 95% interval on both pass rates, found by resampling whole cases. The README example is 50% on 12 cases; the interval is 25% to 75%.
+- `--gate-on lower-bound` holds the floor against the low end of the interval. The new banking example scores 90%, passes a floor of 85%, and fails it this way.
+- `--compare old.json` lists the cases that got worse and better, and says when the change is within noise.
+- A second invented example: 20 cases from a retail bank.
+- [Evals](evals/README.md) that compare answers with and without the skills. They scored 32 of 32 with and 26 of 32 without. Most of the gap is the RBI guidance, and `eval-harness` made no difference on its case.
+
+### Changed
+
+- Sets under 30 cases get a warning to read the interval, not the percentage.
+
 ## 0.1.1 (2026-12-22)
 
 The release gate in `evalkit.py` could pass an agent it should have stopped. These six bad inputs all passed in v0.1.0. Each one now fails or is refused, and each is a test.
