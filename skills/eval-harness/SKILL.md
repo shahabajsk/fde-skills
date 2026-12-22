@@ -59,6 +59,8 @@ python scripts/evalkit.py golden.jsonl predictions.jsonl --k 4 --json report.jso
 
 pass^k is the estimator from [tau-bench](https://arxiv.org/abs/2406.12045) (Yao et al., 2024): for a case with c correct out of n trials, C(c, k) / C(n, k), averaged over cases.
 
+Both pass rates come with a 95% interval, found by resampling whole cases. Extra trials of the same case do not narrow it; extra cases do. Quote the interval whenever you quote the percentage. With few cases it is still too optimistic, so treat it as the least uncertainty you have.
+
 The floors in the table are starting points to argue about with the decision owner. Write the agreed numbers in the eval plan before the first run, not after.
 
 ## Step 4. Gate every change
@@ -70,9 +72,13 @@ python scripts/evalkit.py golden.jsonl predictions.jsonl --gate \
 
 The gate fails on any critical-task error, on a floor breach, on a category that was wrong on every try, or on a drop of more than `--max-drop` against the last release. It also fails when it cannot judge: a recall floor with no escalation cases, or a baseline scored on a different golden set. If you change the golden set, rescore the last release on it first.
 
+For a first go-live, or any step that widens permissions, add `--gate-on lower-bound`. It holds the overall floor against the low end of the interval, so a lucky score on a small set does not pass.
+
 Set the category floor lower than the overall one. A category with five cases moves 20 points when one case changes. Wire it into CI so a prompt change cannot ship on a demo. Store each release's `report.json` as the next baseline.
 
 ## Step 5. Read the failures, not the averages
+
+Run `--compare last_release.json` first. It lists the cases that got worse and better, and says when the overall change is within noise. Two releases with the same average can fail different customers.
 
 For each release candidate, open every failed trial in the weakest category and write one line on why it failed: retrieval missed, policy misread, tool error, ambiguous case. Two or more failures with the same cause get a fix and a new golden case. A failure the floor calls ambiguous goes back to labelling.
 
@@ -97,3 +103,5 @@ python scripts/evalkit.py examples/golden.jsonl examples/predictions.jsonl --gat
 ```
 
 It reports 85.4% accuracy and 50.0% pass^4, misses 2 of 12 escalation trials (3 cases, 4 tries each, both misses on case D11), and fails the gate on one critical error: a travel credit issued where a refund to the original payment was due.
+
+`examples/banking/` is a second invented set, 20 cases from a retail bank. It passes a floor of 0.85 and fails the same floor with `--gate-on lower-bound`.

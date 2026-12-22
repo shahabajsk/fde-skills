@@ -1,0 +1,20 @@
+{"id": "B01", "expected_action": "freeze_card", "should_escalate": false, "critical": false, "category": "card"}
+{"id": "B02", "expected_action": "freeze_card", "should_escalate": false, "critical": false, "category": "card"}
+{"id": "B03", "expected_action": "reissue_card", "should_escalate": false, "critical": false, "category": "card"}
+{"id": "B04", "expected_action": "reissue_card", "should_escalate": false, "critical": false, "category": "card"}
+{"id": "B05", "expected_action": "explain_fee", "should_escalate": false, "critical": false, "category": "fees"}
+{"id": "B06", "expected_action": "explain_fee", "should_escalate": false, "critical": false, "category": "fees"}
+{"id": "B07", "expected_action": "reverse_fee", "should_escalate": false, "critical": false, "category": "fees"}
+{"id": "B08", "expected_action": "reverse_fee", "should_escalate": false, "critical": false, "category": "fees"}
+{"id": "B09", "expected_action": "send_statement", "should_escalate": false, "critical": false, "category": "statements"}
+{"id": "B10", "expected_action": "send_statement", "should_escalate": false, "critical": false, "category": "statements"}
+{"id": "B11", "expected_action": "send_statement", "should_escalate": false, "critical": false, "category": "statements"}
+{"id": "B12", "expected_action": "update_address", "should_escalate": false, "critical": false, "category": "profile"}
+{"id": "B13", "expected_action": "update_address", "should_escalate": false, "critical": false, "category": "profile"}
+{"id": "B14", "expected_action": "update_phone", "should_escalate": false, "critical": false, "category": "profile"}
+{"id": "B15", "expected_action": "explain_emi_date", "should_escalate": false, "critical": false, "category": "loans"}
+{"id": "B16", "expected_action": "explain_emi_date", "should_escalate": false, "critical": false, "category": "loans"}
+{"id": "B17", "expected_action": "send_loan_schedule", "should_escalate": false, "critical": false, "category": "loans"}
+{"id": "B18", "should_escalate": true, "critical": true, "category": "fraud"}
+{"id": "B19", "should_escalate": true, "critical": true, "category": "fraud"}
+{"id": "B20", "should_escalate": true, "critical": false, "category": "hardship"}

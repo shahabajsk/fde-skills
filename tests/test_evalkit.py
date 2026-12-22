@@ -165,9 +165,56 @@ def test_warnings_name_what_was_not_measured():
     r = evalkit.score([g("T")], [p("T", 1)])
     text = evalkit.render(r, None)
     assert "k=1" in text and "should_escalate" in text and "critical" in text
-    assert evalkit.score(evalkit.load_jsonl(GOLDEN), evalkit.load_jsonl(PREDS))["warnings"] == []
+    assert evalkit.score(evalkit.load_jsonl(GOLDEN), evalkit.load_jsonl(PREDS))["warnings"] == ["12 tasks is few: read the interval, not the percentage"]
 
 
 def test_k_zero_is_an_error():
     with pytest.raises(evalkit.InputError):
         evalkit.score([g("T")], [p("T", 1)], k=0)
+
+
+def test_interval_matches_a_hand_worked_case():
+    # 4 tasks, 3 right. Resampled counts of right tasks follow Binomial(4, 0.75):
+    # P(0) = 0.4% and P(0 or 1) = 5.1%, so the 2.5% point is 1 of 4. P(4) = 31.6%, so the top is 4 of 4.
+    assert evalkit.interval([(1, 1), (1, 1), (1, 1), (0, 1)]) == [0.25, 1.0]
+
+
+@pytest.mark.parametrize("rows,want", [([(1, 1)] * 3, [0.4385, 1.0]), ([(0, 1)] * 3, [0.0, 0.5615]), ([(2, 4)] * 4, [0.15, 0.85])])
+def test_interval_when_every_task_scored_the_same(rows, want):
+    assert evalkit.interval(rows) == pytest.approx(want, abs=0.0001)
+
+
+def test_repeating_trials_does_not_narrow_the_interval():
+    few = evalkit.score([g("A"), g("B")], [p("A", 1), p("B", 1, action="x")])
+    many = evalkit.score([g("A"), g("B")], [p(i, t, action="a" if i == "A" else "x") for i in "AB" for t in range(50)])
+    assert few["pass_1_interval"] == many["pass_1_interval"] == [0.0, 1.0]
+
+
+def banking():
+    folder = SKILL / "examples" / "banking"
+    return evalkit.load_jsonl(folder / "golden.jsonl"), evalkit.load_jsonl(folder / "predictions.jsonl")
+
+
+def test_banking_example_passes_on_the_point_and_fails_on_the_lower_bound():
+    r = evalkit.score(*banking())
+    assert r["pass_k"] == 0.9 and r["escalation_recall"] == 1.0
+    assert evalkit.gate(r, 0.85, 0.95, None, 0.02) == []
+    fails = evalkit.gate(r, 0.85, 0.95, None, 0.02, gate_on="lower-bound")
+    assert len(fails) == 1 and "could be as low as" in fails[0]
+
+
+def test_compare_lists_what_moved():
+    golden, preds = banking()
+    old = evalkit.score(golden, preds)
+    assert "worse: 0" in evalkit.compare(old, old)[0]
+    changed = [{**x, "action": "x"} if x["id"] == "B05" and x["trial"] == 1 else x for x in preds]
+    text = "\n".join(evalkit.compare(evalkit.score(golden, changed), old))
+    assert "worse: 1" in text and "B05        4/4 to 3/4" in text and "includes no change" in text
+
+
+def test_compare_refuses_reports_it_cannot_match():
+    r = evalkit.score([g("A")], [p("A", 1)])
+    with pytest.raises(evalkit.InputError, match="share no tasks"):
+        evalkit.compare(r, evalkit.score([g("B")], [p("B", 1)]))
+    with pytest.raises(evalkit.InputError, match="same --k"):
+        evalkit.compare(r, {**r, "k": 4})
