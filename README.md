@@ -100,4 +100,6 @@ Shahabaj Sheikh, AI Solutions Architect working forward-deployed on production a
 
 Also by the author: [walkaway](https://github.com/shahabajsk/walkaway) (can you leave your agent loop running unattended? public from 1 December 2026) and [paranoid-sre](https://github.com/shahabajsk/paranoid-sre).
 
+Built with Claude as a pair programmer.
+
 MIT licensed.
